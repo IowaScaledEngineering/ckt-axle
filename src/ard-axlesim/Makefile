@@ -16,7 +16,7 @@ help:
 	@echo "make terminal... Open uart terminal"
 
 verify:
-	$(ARDUINO) --verify --board $(BOARD) $(BASE_NAME).ino
+	$(ARDUINO) compile -b $(BOARD) $(BASE_NAME).ino
 
 upload:
 	$(ARDUINO) compile -v -b $(BOARD) $(BASE_NAME).ino

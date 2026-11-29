@@ -49,10 +49,55 @@ AxleTiming currentTiming;
 
 uint8_t buttonsPressed = 0;
 unsigned long debounceMillis = 0;
+uint8_t stateA = 0;
+unsigned long microsA = 0;
+unsigned long microsB = 0;
+// Maximum expected delay in ms for circular bit buffer sizing
+#define MAX_DELAY_MS 2048
+uint8_t delayBuffer[MAX_DELAY_MS / 8];
+uint16_t delayHead = 0;
 
-// Maximum expected delay in ms for buffer sizing (~10 MPH worst-case scaling)
-#define MAX_DELAY_MS 1000
-uint8_t shifter[(MAX_DELAY_MS + 4) / 8];
+void setPin(uint8_t pin, bool active)
+{
+	digitalWrite(pin, active ? 1 : 0);
+}
+
+void resetDelayLine()
+{
+	memset(delayBuffer, 0, sizeof(delayBuffer));
+	delayHead = 0;
+	setPin(PINB, false);
+}
+
+void updateDelayLine(bool pinAState, uint16_t delayMs)
+{
+	if (delayMs >= MAX_DELAY_MS)
+	{
+		delayMs = MAX_DELAY_MS - 1;
+	}
+
+	// Write current PINA state at delayHead
+	uint16_t writeByte = delayHead >> 3;
+	uint8_t writeBit = 1 << (delayHead & 7);
+	if (pinAState)
+	{
+		delayBuffer[writeByte] |= writeBit;
+	}
+	else
+	{
+		delayBuffer[writeByte] &= ~writeBit;
+	}
+
+	// Read delayed state from (delayHead - delayMs)
+	uint16_t readHead = (delayHead + MAX_DELAY_MS - delayMs) & (MAX_DELAY_MS - 1);
+	uint16_t readByte = readHead >> 3;
+	uint8_t readBit = 1 << (readHead & 7);
+	bool pinBState = (delayBuffer[readByte] & readBit) != 0;
+
+	setPin(PINB, pinBState);
+
+	delayHead = (delayHead + 1) & (MAX_DELAY_MS - 1);
+}
 
 /**
  * Calculates scale timing parameters (HO Scale) given target speed in MPH.
@@ -148,6 +193,10 @@ void setup()
 	currentTiming = calculateTiming(speedMph);
 
 	logDebugInfo(speedIdx, speedMph, currentTiming);
+	Serial.flush();
+
+	resetDelayLine();
+	microsB = micros();
 }
 
 uint8_t debounce(uint8_t debouncedState, uint8_t newInputs)
@@ -167,15 +216,6 @@ uint8_t debounce(uint8_t debouncedState, uint8_t newInputs)
 	return(debouncedState);
 }
 
-uint8_t stateA = 0;
-unsigned long millisA = 0;
-unsigned long millisB = 0;
-
-void setPin(uint8_t pin, bool active)
-{
-	digitalWrite(pin, active ? 1 : 0);
-}
-
 void loop()
 {
 	uint8_t inputStatus;
@@ -191,6 +231,11 @@ void loop()
 	switch(stateA)
 	{
 		case 0:
+			// While idle, ensure outputs are low and timers are in sync
+			setPin(PINA, false);
+			setPin(PINB, false);
+			microsB = micros();
+
 			if(buttonsPressed)
 			{
 				// Refresh active timing parameters when initiating sequence
@@ -199,74 +244,79 @@ void loop()
 				currentTiming = calculateTiming(speedMph);
 
 				logDebugInfo(speedIdx, speedMph, currentTiming);
+				Serial.flush(); // Ensure debug serial transmission finishes before pulses start
+
+				resetDelayLine();
 				stateA++;
 			}
 			break;
 		case 1:
 			setPin(PINA, true);
-			millisA = millis();
+			microsA = micros();
+			microsB = microsA;
+			updateDelayLine(true, currentTiming.delay);
 			stateA++;
 			break;
 		case 2:
-			if( (millis() - millisA) >= currentTiming.wheel )
+			if( (micros() - microsA) >= (currentTiming.wheel * 1000UL) )
 			{
 				setPin(PINA, false);
-				millisA = millis();
+				microsA += (currentTiming.wheel * 1000UL);
 				stateA++;
 			}
 			break;
 		case 3:
-			if( (millis() - millisA) >= (currentTiming.truck - currentTiming.wheel) )
+			if( (micros() - microsA) >= ((currentTiming.truck - currentTiming.wheel) * 1000UL) )
 			{
 				setPin(PINA, true);
-				millisA = millis();
+				microsA += ((currentTiming.truck - currentTiming.wheel) * 1000UL);
 				stateA++;
 			}
 			break;
 		case 4:
-			if( (millis() - millisA) >= currentTiming.wheel )
+			if( (micros() - microsA) >= (currentTiming.wheel * 1000UL) )
 			{
 				setPin(PINA, false);
-				millisA = millis();
+				microsA += (currentTiming.wheel * 1000UL);
 				stateA++;
 			}
 			break;
 		case 5:
-			if( (millis() - millisA) >= (currentTiming.bolster - (currentTiming.wheel + currentTiming.truck)) )
+			if( (micros() - microsA) >= ((currentTiming.bolster - (currentTiming.wheel + currentTiming.truck)) * 1000UL) )
 			{
 				setPin(PINA, true);
-				millisA = millis();
+				microsA += ((currentTiming.bolster - (currentTiming.wheel + currentTiming.truck)) * 1000UL);
 				stateA++;
 			}
 			break;
 		case 6:
-			if( (millis() - millisA) >= currentTiming.wheel )
+			if( (micros() - microsA) >= (currentTiming.wheel * 1000UL) )
 			{
 				setPin(PINA, false);
-				millisA = millis();
+				microsA += (currentTiming.wheel * 1000UL);
 				stateA++;
 			}
 			break;
 		case 7:
-			if( (millis() - millisA) >= (currentTiming.truck - currentTiming.wheel) )
+			if( (micros() - microsA) >= ((currentTiming.truck - currentTiming.wheel) * 1000UL) )
 			{
 				setPin(PINA, true);
-				millisA = millis();
+				microsA += ((currentTiming.truck - currentTiming.wheel) * 1000UL);
 				stateA++;
 			}
 			break;
 		case 8:
-			if( (millis() - millisA) >= currentTiming.wheel )
+			if( (micros() - microsA) >= (currentTiming.wheel * 1000UL) )
 			{
 				setPin(PINA, false);
-				millisA = millis();
+				microsA += (currentTiming.wheel * 1000UL);
 				stateA++;
 			}
 			break;
 		case 9:
-			if( (millis() - millisA) >= (currentTiming.coupler - (currentTiming.wheel + currentTiming.truck)) )
+			if( (micros() - microsA) >= ((currentTiming.coupler - (currentTiming.wheel + currentTiming.truck)) * 1000UL) )
 			{
-				stateA++;
+				stateA = 0;
 			}
 			break;
 
@@ -275,39 +325,9 @@ void loop()
 			break;
 	}
 
-	if( (millis() - millisB) >= 1 )
+	while( (micros() - microsB) >= 1000UL )
 	{
-		// Every 1ms bit shifter for PINB delay tracking
-		uint16_t activeBytes = (currentTiming.delay + 4) / 8;
-		if (activeBytes > sizeof(shifter)) activeBytes = sizeof(shifter);
-
-		for(uint8_t i = 0; i < activeBytes; i++)
-		{
-			if(0 == i)
-			{
-				// First byte, pull off bit and drive PINB
-				if(shifter[i] & 0x01)
-					setPin(PINB, true);
-				else
-					setPin(PINB, false);
-			}
-			
-			shifter[i] = shifter[i] >> 1;
-
-			if(i < (activeBytes - 1))
-			{
-				// Not the last byte
-				if(shifter[i+1] & 0x01)
-					shifter[i] |= 0x80;
-			}
-			else
-			{
-				// Last byte, add PINA current state
-				if(digitalRead(PINA))
-					shifter[i] |= 0x80;
-			}
-		}
-
-		millisB += 1;
+		microsB += 1000UL;
+		updateDelayLine(digitalRead(PINA), currentTiming.delay);
 	}
 }
